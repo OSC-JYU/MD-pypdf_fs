@@ -1,7 +1,7 @@
 
 # MD-pypdf_fs
 
-An experimental MessyDesk wrapper for:
+MessyDesk wrapper for:
 https://github.com/py-pdf/pypdf
 
 The purpose of this service is to split a PDF into one-page PDF files.

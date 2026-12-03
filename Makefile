@@ -9,11 +9,12 @@ ifneq (,$(wildcard .env))
     export
 endif
 
+.PHONY: check-md-path print-env clean build start stop restart bash
+
+check-md-path:
 ifeq ($(MD_PATH),)
-    $(error MD_PATH is not set. Please set it in .env file or environment)
+	$(error MD_PATH is not set. Please set it in .env file or environment)
 endif
-
-
 
 print-env:
 	@echo "MD_PATH: $(MD_PATH)"
@@ -25,7 +26,7 @@ clean:
 build:
 	docker build -t $(REPOSITORY)/messydesk/$(IMAGE):$(VERSION) .
 
-start:
+start: check-md-path
 	docker run -d --name $(IMAGE) \
 		-p 9002:9002 \
 		--replace \
