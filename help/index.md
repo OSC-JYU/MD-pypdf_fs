@@ -1,4 +1,18 @@
-# PyPDF (PDF splitter)
+# PyPDF
+
+## Create PDF from images
+
+On a set of PNGs (for example, pages rendered by Poppler), choose **Create PDF from images**.
+The result is one image-only PDF. The source PNGs are kept; text and links from the original
+PDF are not restored. This task requires shared disk storage. Each page is written to disk
+before the next image is read.
+
+Leave **Pages** empty for all images, or enter a range such as `1-5,8,10-`. Images are ordered
+by their page numbers: PyPDF uses page metadata first, then numbered filenames like
+`001.png` or `page_003.png`. If an image has no number, its position in the input set is
+used. Missing page numbers are not renumbered, and a range that matches no images is an error.
+
+## Split PDF to pages
 
 Splits a PDF into **one PDF per page**. It is the cruncher for an uploaded PDF: choose **Split PDF
 to pages** on the PDF and the pages appear as a set named "PDF pages". Each page is its own file
@@ -6,7 +20,7 @@ that you can run crunchers on, view and tag.
 
 It uses [pypdf](https://pypdf.readthedocs.io/).
 
-## Options
+### Options
 
 | Option | Meaning |
 |---|---|

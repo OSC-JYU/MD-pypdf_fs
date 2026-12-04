@@ -13,7 +13,7 @@
   "supported_formats": [
     "pdf"
   ],
-  "description": "Splits a PDF into one-page PDFs: all pages or a page range. The text and images of the pages come from Poppler.",
+  "description": "Splits PDFs into individual pages or creates one PDF from a set of PNG images.",
   "tasks": {
     "split": {
       "output_set": "PDF pages",
@@ -34,6 +34,21 @@
           "default": true,
           "warning": "Pages outside the range are lost for good.",
           "warning_if_set": "pages"
+        }
+      }
+    },
+    "images-to-pdf": {
+      "name": "Create PDF from images",
+      "description": "Combines a set of PNGs into one image-only PDF. The source images are kept.",
+      "behaviour": "whole-set",
+      "output": "file",
+      "supported_formats": ["png"],
+      "params_help": {
+        "pages": {
+          "name": "Pages",
+          "help": "Pages to include, for example 1-5,8,10-. Empty means all pages. Uses page metadata or numbered filenames such as 001.png.",
+          "default": "",
+          "format": "page_range"
         }
       }
     }

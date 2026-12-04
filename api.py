@@ -16,8 +16,8 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 
-
 import md_storage
+from image_pdf import ImagePdfError, write_image_pdf
 
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), ".env"))
 MD_PATH_ENV = os.getenv("MD_PATH", "")
@@ -166,7 +166,10 @@ def load_service_descriptor() -> Dict[str, Any]:
     if not isinstance(descriptor, dict):
         raise RuntimeError("Descriptor root must be a JSON object")
 
-    return apply_service_descriptor_overrides(descriptor)
+    descriptor = apply_service_descriptor_overrides(descriptor)
+    if not md_storage.DISK_MODE or descriptor.get("adapter") != "elg_fs":
+        descriptor.get("tasks", {}).pop("images-to-pdf", None)
+    return descriptor
 
 
 def load_help_markdown() -> str:
@@ -248,6 +251,62 @@ def parse_page_range(text: Any) -> Optional[List[Tuple[int, int]]]:
 
 def page_selected(ranges: Optional[List[Tuple[int, int]]], page: int) -> bool:
     return ranges is None or any(first <= page <= last for first, last in ranges)
+
+
+def image_page_number(entry: dict) -> Optional[int]:
+    number = str(entry.get("page_number"))
+    if re.fullmatch(r"[0-9]+", number) and int(number) > 0:
+        return int(number)
+    for key in ("label", "original_filename", "path"):
+        stem = Path(str(entry.get(key) or "")).stem
+        match = re.search(r"(?:^|[_ -])([0-9]+)$", stem)
+        if match and int(match[1]) > 0:
+            return int(match[1])
+    return None
+
+
+def image_pages(request_json: dict) -> Tuple[List[dict], List[int]]:
+    entries = request_json.get("files")
+    if not isinstance(entries, list) or not entries or not all(isinstance(entry, dict) for entry in entries):
+        raise HTTPException(400, "Provide the non-empty image set in files")
+    for entry in entries:
+        extension = entry.get("extension") or Path(str(entry.get("label") or entry.get("path") or "")).suffix
+        if str(extension).lower().lstrip(".") != "png":
+            raise HTTPException(400, "The image set must contain only PNG files")
+
+    params = request_json["task"].get("params")
+    ranges = parse_page_range(params.get("pages") if isinstance(params, dict) else None)
+    pages = [(image_page_number(entry), index) for index, entry in enumerate(entries, 1)]
+    # Keep original numbers (including gaps). For unnumbered files, use their position in the set.
+    ordered = sorted((number or index, index) for number, index in pages)
+    selected = [index for number, index in ordered if page_selected(ranges, number)]
+    if not selected:
+        raise HTTPException(422, "The page range matches none of the images")
+    return entries, selected
+
+
+def process_image_set(request_json: dict, content: Optional[UploadFile]) -> dict:
+    root = md_storage.MD_ROOT
+    if root is None or content is not None:
+        raise HTTPException(400, "Create PDF from images requires shared disk storage")
+    entries, selected = image_pages(request_json)
+    name = "images.pdf"
+    try:
+        paths = [md_storage.resolve_input_path(entries[index - 1].get("path")) for index in selected]
+    except md_storage.StorageError as err:
+        raise HTTPException(400, str(err)) from err
+    storage_message = {"file": {"path": paths[0].relative_to(root).as_posix()}}
+    with tempfile.TemporaryDirectory(prefix=".pypdf_", dir=md_storage.tmp_dir(storage_message)) as work_dir:
+        target = Path(work_dir) / name
+        try:
+            with target.open("wb") as output:
+                write_image_pdf(output, paths)
+        except ImagePdfError as err:
+            raise HTTPException(422, str(err)) from err
+        response = md_storage.disk_response([md_storage.stage_output(storage_message, target, name, "pdf", "pdf")])
+
+    response["response"].update(page_count=len(entries), selected_pages=len(selected))
+    return response
 
 
 def split_pdf_to_pages(input_file: str, output_dir: str, page_range: Optional[List[Tuple[int, int]]] = None,
@@ -411,7 +470,15 @@ async def process_files(
             if not chunk:
                 break
             request_chunks.append(chunk)
-        request_json = parse_request_payload(b"".join(request_chunks), require_path=not http_mode)
+        request_json = parse_request_payload(b"".join(request_chunks), require_path=False)
+        task = request_json.get('task', {})
+        task_id = task.get('id', 'split') if isinstance(task, dict) else 'split'
+        if task_id == "images-to-pdf":
+            return await run_in_threadpool(process_image_set, request_json, content)
+        if task_id != 'split':
+            raise HTTPException(400, f"Unsupported task: {task_id}")
+        if not http_mode and "path" not in request_json["file"]:
+            raise HTTPException(400, "Missing required fields: file.path")
 
         if http_mode:
             sweep_stale_outputs()
@@ -430,22 +497,14 @@ async def process_files(
         if not os.path.exists(input_file):
             raise HTTPException(404, "File not found")
 
-        task = request_json.get('task', {})
-        task_id = task.get('id', 'split') if isinstance(task, dict) else 'split'
-
         # Outputs are written to a per-request work dir inside MessyDesk's tmp/ (same file system,
         # so moving them to tmp/ is a rename) and the dir is removed afterwards. Writing next to
         # the source file left a second copy of every output in project storage.
         # In HTTP mode the outputs are written straight into the served output dir.
         work_dir = tempfile.mkdtemp(prefix='.pypdf_', dir=str(OUTPUT_FOLDER / output_id) if http_mode else resolve_tmp_dir(request_json))
 
-        if task_id != 'split':
-            raise HTTPException(400, f"Unsupported task: {task_id} (this service only splits PDFs)")
         params = task.get('params') if isinstance(task, dict) and isinstance(task.get('params'), dict) else {}
-        try:
-            page_range = parse_page_range(params.get('pages'))
-        except PageRangeError as err:
-            raise HTTPException(400, str(err))
+        page_range = parse_page_range(params.get('pages'))
         # in a set run one PDF shorter than the range must not fail the job: it gives no pages
         in_set_run = bool(request_json.get('set_process'))
         result = await run_in_threadpool(split_pdf_to_pages, input_file, work_dir, page_range, in_set_run)
@@ -479,6 +538,8 @@ async def process_files(
         return response
     except HTTPException:
         raise
+    except PageRangeError as err:
+        raise HTTPException(400, str(err))
     except PageSplitError as err:
         log_event("error", "process_failed", input_file=input_file, error=str(err))
         raise HTTPException(422, str(err))

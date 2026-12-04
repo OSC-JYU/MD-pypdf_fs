@@ -4,10 +4,10 @@
 MessyDesk wrapper for:
 https://github.com/py-pdf/pypdf
 
-The purpose of this service is to split a PDF into one-page PDF files.
-It reads and writes directly under MessyDesk file storage (`_fs`).
+The service splits PDFs into one-page files and builds image-only PDFs from sets of PNGs.
+It supports shared MessyDesk storage (`_fs`) and HTTP uploads.
 
-## Task
+## Split PDF to pages
 
 - `split`: splits a PDF (file type `original-pdf`) into one-page PDF files `page_NNN.pdf`, named
   after the page number in the PDF. It is a normal cruncher task. Text and images of the pages
@@ -29,6 +29,17 @@ process. When no page can be written the job fails with status 422 and the reaso
 Outputs are written to MessyDesk's `data/<db>/tmp/`, from where MessyDesk moves them into the
 project (disk mode), or served from `/files` (HTTP mode).
 
+## Create PDF from images
+
+`images-to-pdf` takes a whole set of PNGs and creates one `images.pdf` in shared disk mode.
+It decodes one PNG at a time and writes each page to disk before reading the next image.
+Only page references and object offsets grow with the number of pages. Transparent PNGs
+are composited onto white, and output images use 8-bit RGB.
+MessyDesk currently rejects sets over 10,000 files for whole-set tasks rather than truncating them.
+Use the same `pages` syntax as Split. Page numbers come from file metadata, from numbered
+filenames such as `001.png` or `page_003.png`, or from the file's 1-based position in the set if
+it has no number. A range that matches no images returns 422. Source images are never removed.
+
 ## API
 
 Endpoint:
@@ -36,6 +47,11 @@ Endpoint:
 - `http://localhost:9002/process`
 
 Payload is queue message as multipart file field `message` containing JSON.
+
+For `images-to-pdf`, the message has `task.id: "images-to-pdf"`, `file` identifying the set,
+and `files`, the array of PNG file records (`label`, `extension`, optional `page_number`).
+Each member has a `path` relative to `MD_PATH`. The service does not advertise this task
+in HTTP mode. HTTP uploads for Split are unchanged.
 
 ## Running as service
 

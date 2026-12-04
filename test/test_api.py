@@ -10,7 +10,8 @@ from unittest.mock import patch
 from typing import Optional
 
 from fastapi import HTTPException
-from pypdf import PdfWriter
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
 from starlette.datastructures import UploadFile
 
 
@@ -73,6 +74,111 @@ class PdfSplitterApiTests(unittest.IsolatedAsyncioTestCase):
         content = json.dumps(payload).encode("utf-8")
         upload = UploadFile(filename="request.json", file=io.BytesIO(content))
         return await self.api.process_files(upload, None)
+
+    def _png(self, width):
+        image = io.BytesIO()
+        Image.new("RGB", (width, 12), "blue").save(image, format="PNG", dpi=(144, 144))
+        return image.getvalue()
+
+    def _image_set(self, names, pages=""):
+        return {
+            "task": {"id": "images-to-pdf", "params": {"pages": pages}},
+            "file": {"@rid": "#79:18", "label": "Rendered pages"},
+            "files": [
+                {"label": name, "extension": "png", "path": f"data/dir_test/images/{name}"}
+                for name in names
+            ],
+        }
+
+    def _image_widths(self, output):
+        reader = PdfReader(output)
+        return [page.images[0].image.width for page in reader.pages]
+
+    async def test_config_exposes_image_assembly_as_a_separate_set_task(self):
+        config = await self.api.config()
+        task = config["tasks"]["images-to-pdf"]
+        self.assertEqual(task["behaviour"], "whole-set")
+        self.assertEqual(task["output"], "file")
+        self.assertEqual(task["supported_formats"], ["png"])
+        self.assertEqual(task["params_help"]["pages"]["format"], "page_range")
+        with patch.object(self.api.md_storage, "DISK_MODE", False):
+            http_config = await self.api.config()
+        self.assertNotIn("images-to-pdf", http_config["tasks"])
+        self.assertIn("split", http_config["tasks"])
+
+    async def test_build_pdf_in_numeric_order_with_page_range_in_disk_mode(self):
+        message = self._image_set(["010.png", "001.png", "005.png", "page_006.png"], "10-,-1")
+        paths = []
+        for entry, width in zip(message["files"], [40, 10, 30, 20]):
+            path = Path(self.tempdir.name) / entry["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self._png(width))
+            paths.append(path)
+        # Metadata overrides the filename, even if the filename itself has a number.
+        message["files"][3]["page_number"] = 11
+        result = (await self._call_process(message))["response"]
+        self.assertEqual(result["type"], "disk")
+        self.assertEqual(result["selected_pages"], 3)
+        self.assertEqual(len(result["files"]), 1)
+        (output,) = result["files"]
+        self.assertEqual(output["label"], "images.pdf")
+        pdf = self._tmp_dir() / output["path"]
+        self.assertEqual(self._image_widths(pdf), [10, 40, 20])
+        self.assertAlmostEqual(float(PdfReader(pdf).pages[0].mediabox.width), 5, places=2)
+        self.assertTrue(all(path.is_file() for path in paths))
+
+    async def test_streams_each_page_before_opening_next_and_flattens_alpha(self):
+        path = Path(self.tempdir.name) / "transparent.png"
+        with Image.new("RGBA", (16, 16), (0, 0, 0, 0)) as rgba:
+            rgba.putpixel((0, 0), (0, 0, 255, 255))
+            rgba.save(path)
+        output = io.BytesIO()
+
+        def paths():
+            yield path
+            self.assertIn(b"endstream", output.getvalue())
+            yield path
+
+        self.api.write_image_pdf(output, paths())
+        reader = PdfReader(output)
+        self.assertEqual(len(reader.pages), 2)
+        embedded = reader.pages[0].images[0].image
+        self.assertEqual(embedded.getpixel((0, 0)), (0, 0, 255))
+        self.assertEqual(embedded.getpixel((1, 0)), (255, 255, 255))
+
+    async def test_preserves_16_bit_grayscale_and_flattens_its_transparent_sample(self):
+        path = Path(self.tempdir.name) / "grayscale.png"
+        with Image.frombytes("I;16", (3, 1), b"\x00\x00\x00\x40\x00\x80") as gray:
+            gray.save(path, transparency=0x4000)
+        output = io.BytesIO()
+        self.api.write_image_pdf(output, [path])
+        embedded = PdfReader(output).pages[0].images[0].image
+        self.assertEqual(list(embedded.getdata()), [(0, 0, 0), (255, 255, 255), (128, 128, 128)])
+
+    async def test_bad_image_ranges_and_corrupt_input_leave_no_output(self):
+        message = self._image_set(["004.png"], "3-1")
+        with self.assertRaises(HTTPException) as ctx:
+            await self._call_process(message)
+        self.assertEqual(ctx.exception.status_code, 400)
+        message["task"]["params"]["pages"] = "1-3"
+        with self.assertRaises(HTTPException) as ctx:
+            await self._call_process(message)
+        self.assertEqual(ctx.exception.status_code, 422)
+        self.assertIn("matches none", ctx.exception.detail)
+
+        message = self._image_set(["101.png", "unsigned.png"])
+        for entry, content in zip(message["files"], [self._png(10), b"Not a PNG"]):
+            path = Path(self.tempdir.name) / entry["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        # Give the corrupt input a higher page number so an earlier page was already written.
+        message["files"][1]["page_number"] = 102
+        before = set(self._tmp_dir().iterdir()) if self._tmp_dir().exists() else set()
+        with self.assertRaises(HTTPException) as ctx:
+            await self._call_process(message)
+        self.assertEqual(ctx.exception.status_code, 422)
+        self.assertIn("unsigned.png", ctx.exception.detail)
+        self.assertEqual(set(self._tmp_dir().iterdir()), before)
 
     def _tmp_dir(self) -> Path:
         return Path(self.tempdir.name) / "data/dir_test/tmp"
