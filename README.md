@@ -4,21 +4,21 @@
 MessyDesk wrapper for:
 https://github.com/py-pdf/pypdf
 
-The service splits PDFs into one-page files and builds image-only PDFs from sets of PNGs.
+The service splits imported PDFs into one-page files, joins PDF page groups, and builds image-only PDFs from sets of PNGs.
 It supports shared MessyDesk storage (`_fs`) and HTTP uploads.
 
 ## Split PDF to pages
 
-- `split`: splits a PDF (file type `original-pdf`) into one-page PDF files `page_NNN.pdf`, named
-  after the page number in the PDF. It is a normal cruncher task. Text and images of the pages
-  come from MD-poppler, which only takes the pages (file type `pdf`).
+- `split` is the internal operation used by MessyDesk's import pipeline. Each returned file has
+  its original `page_number`; MessyDesk names, saves, and groups the pages in the destination set.
+  There is no manual split task in the public descriptor.
 
 Task params:
 
 - `pages`: page range, e.g. `1-5,8,10-` (`N`, `N-M`, `N-` and `-M`, 1-based, comma separated).
   Empty means all pages. A bad range gives status 400; a range that matches no page gives 422,
   except in a set run (`set_process` in the message), where such a PDF gives no pages and no error.
-- `delete_original`: handled by MessyDesk after the split (default on), not by this service.
+- MessyDesk deletes the original only after every page has been saved, not from this service.
 
 Each page keeps the document's metadata (title, author, dates), since the original PDF is
 usually removed after the split. Every file of the answer has its `page_number`. A page that
@@ -28,6 +28,13 @@ process. When no page can be written the job fails with status 422 and the reaso
 
 Outputs are written to MessyDesk's `data/<db>/tmp/`, from where MessyDesk moves them into the
 project (disk mode), or served from `/files` (HTTP mode).
+
+## Join PDF
+
+`join-pdf` takes a single source group in `files`, with the source RID in `root_source_rid`.
+Every member must be a single-page PDF with the same `origin_rid` and a positive `page_number`.
+The service orders pages numerically, creates one PDF, and leaves its inputs untouched.
+MessyDesk sends one job per source. This task requires shared disk storage.
 
 ## Create PDF from images
 

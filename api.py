@@ -107,15 +107,11 @@ def build_disk_response(request_json: dict, output_paths: List[str], default_typ
     files = []
     for output_path in output_paths:
         safe_name = os.path.basename(output_path)
-        callback_name = safe_name
+        callback_name = f"{uuid.uuid4().hex}_{safe_name}"
         if os.path.isfile(output_path):
             target_path = os.path.join(tmp_dir, callback_name)
-            if os.path.abspath(output_path) != os.path.abspath(target_path):
-                if os.path.exists(target_path):
-                    callback_name = f"{uuid.uuid4().hex}_{safe_name}"
-                    target_path = os.path.join(tmp_dir, callback_name)
-                # move, not copy: the work dir is removed after the response is built
-                shutil.move(output_path, target_path)
+            # move, not copy: the work dir is removed after the response is built
+            shutil.move(output_path, target_path)
 
         entry = {
             "path": callback_name,
@@ -169,6 +165,7 @@ def load_service_descriptor() -> Dict[str, Any]:
     descriptor = apply_service_descriptor_overrides(descriptor)
     if not md_storage.DISK_MODE or descriptor.get("adapter") != "elg_fs":
         descriptor.get("tasks", {}).pop("images-to-pdf", None)
+        descriptor.get("tasks", {}).pop("join-pdf", None)
     return descriptor
 
 
@@ -307,6 +304,41 @@ def process_image_set(request_json: dict, content: Optional[UploadFile]) -> dict
 
     response["response"].update(page_count=len(entries), selected_pages=len(selected))
     return response
+
+
+def process_pdf_join(request_json: dict, content: Optional[UploadFile]) -> dict:
+    root = md_storage.MD_ROOT
+    if root is None or content is not None:
+        raise HTTPException(400, "Join PDF requires shared disk storage")
+    entries = request_json.get("files")
+    if not isinstance(entries, list) or not entries:
+        raise HTTPException(400, "Provide the non-empty PDF page group in files")
+    source = request_json.get("root_source_rid")
+    if not source or not all(isinstance(entry, dict) and entry.get("origin_rid") == source
+                             and entry.get("type") == "pdf" and type(entry.get("page_number")) is int
+                             and entry["page_number"] > 0 for entry in entries):
+        raise HTTPException(400, "All inputs must be numbered PDF pages from the same source")
+    try:
+        paths = [md_storage.resolve_input_path(entry.get("path"))
+                 for entry in sorted(entries, key=lambda entry: entry["page_number"])]
+    except md_storage.StorageError as err:
+        raise HTTPException(400, str(err)) from err
+
+    storage_message = {"file": {"path": paths[0].relative_to(root).as_posix()}}
+    with tempfile.TemporaryDirectory(prefix=".pypdf_", dir=md_storage.tmp_dir(storage_message)) as work_dir:
+        target = Path(work_dir) / "joined.pdf"
+        writer = PdfWriter()
+        try:
+            for page_path in paths:
+                reader = PdfReader(page_path)
+                if len(reader.pages) != 1:
+                    raise HTTPException(422, "Join PDF inputs must be single-page PDFs")
+                writer.add_page(reader.pages[0])
+            with target.open("wb") as output:
+                writer.write(output)
+        except (PyPdfError, OSError) as err:
+            raise HTTPException(422, f"Could not join PDF pages: {err}") from err
+        return md_storage.disk_response([md_storage.stage_output(storage_message, target, "joined.pdf", "pdf", "pdf")])
 
 
 def split_pdf_to_pages(input_file: str, output_dir: str, page_range: Optional[List[Tuple[int, int]]] = None,
@@ -475,6 +507,8 @@ async def process_files(
         task_id = task.get('id', 'split') if isinstance(task, dict) else 'split'
         if task_id == "images-to-pdf":
             return await run_in_threadpool(process_image_set, request_json, content)
+        if task_id == "join-pdf":
+            return await run_in_threadpool(process_pdf_join, request_json, content)
         if task_id != 'split':
             raise HTTPException(400, f"Unsupported task: {task_id}")
         if not http_mode and "path" not in request_json["file"]:

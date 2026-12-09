@@ -101,10 +101,35 @@ class PdfSplitterApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(task["output"], "file")
         self.assertEqual(task["supported_formats"], ["png"])
         self.assertEqual(task["params_help"]["pages"]["format"], "page_range")
+        self.assertEqual(config["tasks"]["join-pdf"]["grouping_mode"], "pdf_source")
+        self.assertNotIn("split", config["tasks"])
         with patch.object(self.api.md_storage, "DISK_MODE", False):
             http_config = await self.api.config()
         self.assertNotIn("images-to-pdf", http_config["tasks"])
-        self.assertIn("split", http_config["tasks"])
+        self.assertNotIn("join-pdf", http_config["tasks"])
+        self.assertNotIn("split", http_config["tasks"])
+
+    async def test_join_pdf_uses_numeric_page_order_and_rejects_mixed_sources(self):
+        files = []
+        for page in (10, 2):
+            relative = f"data/dir_test/join/{page}.pdf"
+            pdf = Path(self.tempdir.name) / relative
+            pdf.parent.mkdir(parents=True, exist_ok=True)
+            writer = PdfWriter()
+            writer.add_blank_page(width=page * 10, height=120)
+            with pdf.open("wb") as stream:
+                writer.write(stream)
+            files.append({"type": "pdf", "page_number": page, "origin_rid": "#1:1", "path": relative})
+        message = self._build_message(files[0]["path"], task_id="join-pdf")
+        message.update(files=files, root_source_rid="#1:1")
+        result = (await self._call_process(message))["response"]
+        (joined,) = result["files"]
+        self.assertEqual([float(page.mediabox.width) for page in PdfReader(self._tmp_dir() / joined["path"]).pages], [20, 100])
+        self.assertTrue(all((Path(self.tempdir.name) / entry["path"]).exists() for entry in files))
+        files[0]["origin_rid"] = "#1:2"
+        with self.assertRaises(HTTPException) as ctx:
+            await self._call_process(message)
+        self.assertEqual(ctx.exception.status_code, 400)
 
     async def test_build_pdf_in_numeric_order_with_page_range_in_disk_mode(self):
         message = self._image_set(["010.png", "001.png", "005.png", "page_006.png"], "10-,-1")

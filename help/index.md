@@ -12,26 +12,15 @@ by their page numbers: PyPDF uses page metadata first, then numbered filenames l
 `001.png` or `page_003.png`. If an image has no number, its position in the input set is
 used. Missing page numbers are not renumbered, and a range that matches no images is an error.
 
-## Split PDF to pages
+## Join PDF
 
-Splits a PDF into **one PDF per page**. It is the cruncher for an uploaded PDF: choose **Split PDF
-to pages** on the PDF and the pages appear as a set named "PDF pages". Each page is its own file
-that you can run crunchers on, view and tag.
+On a set of PDF pages, choose **Join PDF** to make one PDF per original document, ordered by
+page number. The task keeps the input pages. It cannot restore missing pages or produce an
+exact copy of the original file. This task requires shared disk storage.
 
-It uses [pypdf](https://pypdf.readthedocs.io/).
-
-### Options
-
-| Option | Meaning |
-|---|---|
-| **Pages** | The pages to split, for example `1-5,8,10-`. Leave empty to split all pages. A page keeps its number in the PDF (`page_008.pdf`), so you can use the same numbers with **Poppler** later. |
-| **Delete the original PDF after splitting** | On by default: the PDF is removed to save space and the node stays on the desk as a record. Turn it off to keep the file. |
-
-> ⚠️ If you split only some pages and delete the original, the other pages are lost for good.
-> Turn the deletion off when you may need them.
-
-Range examples: `3` (page 3), `2-4` (pages 2 to 4), `10-` (page 10 to the end), `-5` (the first
-five pages), `1,3,7-9`.
+PyPDF splits imported PDFs automatically; there is no manual split task. The destination set
+shows progress. Once all pages are saved, MessyDesk deletes the original file but keeps its
+lineage record.
 
 ## Why pages
 
@@ -58,6 +47,4 @@ PDF info** shows.
   pages are missing and why.
 - If no page can be split, the job fails and shows the reason. Try repairing the PDF (e.g. by
   printing it to a new PDF) and split it again.
-- If the range does not match any page of a single PDF, the job fails; check the number of pages.
-  When splitting a set, a PDF with no pages in the range gives no pages and is kept.
 - PDFs with junk before the start of the file (common in downloads) are repaired automatically.

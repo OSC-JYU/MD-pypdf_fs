@@ -8,34 +8,19 @@
   "api": "/process",
   "name": "PyPDF",
   "supported_types": [
-    "original-pdf"
+    "pdf"
   ],
   "supported_formats": [
     "pdf"
   ],
-  "description": "Splits PDFs into individual pages or creates one PDF from a set of PNG images.",
+  "description": "Joins imported PDF pages or creates one PDF from a set of PNG images. PDF imports are split automatically.",
   "tasks": {
-    "split": {
-      "output_set": "PDF pages",
-      "name": "Split PDF to pages",
-      "description": "Splits a PDF into one-page PDF files. Give a page range to split only some pages; the original PDF is deleted afterwards unless you keep it.",
-      "behaviour": "one-to-many",
-      "params_help": {
-        "pages": {
-          "name": "Pages",
-          "help": "Pages to split, for example 1-5,8,10- . Empty means all pages.",
-          "default": "",
-          "format": "page_range"
-        },
-        "delete_original": {
-          "name": "Delete the original PDF after splitting",
-          "help": "The file is removed from disk and the node stays as a record. Without it, the pages are the only way to work with the content.",
-          "display": "checkbox",
-          "default": true,
-          "warning": "Pages outside the range are lost for good.",
-          "warning_if_set": "pages"
-        }
-      }
+    "join-pdf": {
+      "name": "Join PDF",
+      "description": "Reassembles the pages in the set into one PDF per original document, in page order.",
+      "behaviour": "whole-set",
+      "grouping_mode": "pdf_source",
+      "supported_types": ["pdf"]
     },
     "images-to-pdf": {
       "name": "Create PDF from images",
